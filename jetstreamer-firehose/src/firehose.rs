@@ -1318,6 +1318,10 @@ mod rewards_decode_tests {
 pub struct TransactionData {
     /// Slot that contains the transaction.
     pub slot: u64,
+    /// Unix time of the block, when the slot recorded one.
+    ///
+    /// `None` when the CAR slot meta has no block time (`blocktime` stays 0).
+    pub block_time: Option<i64>,
     /// Index of the transaction within the slot.
     pub transaction_slot_index: usize,
     /// Transaction signature.
@@ -2263,6 +2267,8 @@ where
                                             thread_index,
                                             TransactionData {
                                                 slot: block.slot,
+                                                block_time: (block.meta.blocktime != 0)
+                                                    .then_some(block.meta.blocktime as i64),
                                                 transaction_slot_index: tx.index.unwrap() as usize,
                                                 signature: *signature,
                                                 message_hash,

@@ -302,6 +302,7 @@ mod tests {
         };
         TransactionData {
             slot,
+            block_time: None,
             transaction_slot_index: 0,
             signature: Default::default(),
             message_hash: Hash::default(),
