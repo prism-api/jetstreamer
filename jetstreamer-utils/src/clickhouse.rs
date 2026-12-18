@@ -332,8 +332,16 @@ pub fn stop_sync() {
 
 #[cfg(test)]
 mod tests {
-    use super::write_executable;
+    use super::{CLICKHOUSE_BINARY, write_executable};
     use tokio::process::Command;
+
+    #[test]
+    fn library_build_does_not_embed_clickhouse() {
+        assert!(
+            CLICKHOUSE_BINARY.is_empty(),
+            "enable the embed-clickhouse feature to bundle the ClickHouse server"
+        );
+    }
 
     #[tokio::test]
     async fn materialized_executable_can_run_immediately() {

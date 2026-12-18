@@ -14,11 +14,13 @@ fn main() {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo did not set OUT_DIR"));
     let embed_clickhouse_rs = out_dir.join("embed_clickhouse.rs");
 
-    if env::var_os("DOCS_RS").is_some() {
-        println!("cargo:warning=Skipping ClickHouse download while building documentation");
+    if env::var_os("DOCS_RS").is_some() || env::var_os("CARGO_FEATURE_EMBED_CLICKHOUSE").is_none() {
+        println!(
+            "cargo:warning=Skipping ClickHouse download; enable the embed-clickhouse feature to bundle it"
+        );
         fs::write(
             &embed_clickhouse_rs,
-            "/// ClickHouse binary bytes are not bundled in documentation builds.\n\
+            "/// ClickHouse bytes are omitted unless the `embed-clickhouse` feature is enabled.\n\
              pub const CLICKHOUSE_BINARY: &[u8] = &[];\n",
         )
         .unwrap();

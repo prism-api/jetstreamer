@@ -24,7 +24,8 @@ repository.workspace = true
 documentation.workspace = true
 
 [features]
-default = []
+default = ["embed-clickhouse"]
+embed-clickhouse = ["jetstreamer-utils/embed-clickhouse"]
 geyser = ["jetstreamer-firehose/geyser"]
 s3-backend = ["jetstreamer-firehose/s3-backend"]
 verify-transaction-signatures = ["jetstreamer-firehose/verify-transaction-signatures"]
