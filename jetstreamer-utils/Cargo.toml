@@ -10,6 +10,12 @@ license.workspace = true
 repository.workspace = true
 documentation.workspace = true
 
+[features]
+default = []
+# The ClickHouse server binary is about 2.5GB. Library consumers that do not
+# spawn it, including the backfiller plugin, leave this off.
+embed-clickhouse = []
+
 [lib]
 name = "jetstreamer_utils"
 

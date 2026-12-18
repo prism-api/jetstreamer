@@ -1,9 +1,13 @@
 # Bundled ClickHouse
 
-Jetstreamer embeds ClickHouse **26.10.2.103 stable**. Building `jetstreamer-utils`
-uses `curl` to download an official release artifact over HTTPS, verifies its
-SHA-256 against the digest committed in `build_support.rs`, and embeds the binary.
-The build does not run an installer or execute the downloaded binary.
+Jetstreamer embeds ClickHouse **26.10.2.103 stable** when the `embed-clickhouse`
+feature is enabled. That feature is on by default for the `jetstreamer` package
+and off for a direct `jetstreamer-utils` build. The backfiller plugin turns it
+off: the Go backfiller launches the plugin with `JETSTREAMER_CLICKHOUSE_MODE=off`,
+and the bundled server is about 2.5GB. With the feature enabled, the build uses
+`curl` to download an official release artifact over HTTPS, verifies its SHA-256
+against the digest committed in `build_support.rs`, and embeds the binary. The
+build does not run an installer or execute the downloaded binary.
 
 The artifact follows Cargo's `TARGET`, including during cross compilation:
 
