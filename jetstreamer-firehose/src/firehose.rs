@@ -4,7 +4,6 @@ use dashmap::{DashMap, DashSet};
 use futures_util::future::BoxFuture;
 #[cfg(feature = "geyser")]
 use reqwest::{Client, Url};
-use solana_accounts_db::stake_rewards::StakeRewardInfo;
 use solana_address::Address;
 #[cfg(feature = "geyser")]
 use solana_geyser_plugin_manager::{
@@ -14,12 +13,12 @@ use solana_geyser_plugin_manager::{
 use solana_hash::Hash;
 #[cfg(feature = "geyser")]
 use solana_ledger::entry_notifier_interface::EntryNotifier;
-use solana_reward_info::RewardType;
 #[cfg(feature = "geyser")]
 use solana_rpc::{
     optimistically_confirmed_bank_tracker::SlotNotification,
     transaction_notifier_interface::TransactionNotifier,
 };
+#[cfg(feature = "geyser")]
 use solana_runtime::bank::KeyedRewardsAndNumPartitions;
 use solana_sdk_ids::vote::id as vote_program_id;
 use solana_transaction::versioned::VersionedTransaction;
@@ -908,129 +907,6 @@ fn decode_transaction_status_meta_from_frame(
     }
 }
 
-#[derive(Debug)]
-struct DecodedRewards {
-    /// Rewards in the runtime's representation, ready to hand to block handlers and the geyser
-    /// block metadata notifier without further conversion.
-    rewards: KeyedRewardsAndNumPartitions,
-    /// Whether the ledger recorded vote commission in basis points (SIMD-0291) rather than
-    /// whole percent for this block. Forwarded to the geyser block metadata notifier so it
-    /// renders `commission`/`commission_bps` the same way a live validator would have.
-    commission_rate_in_basis_points: bool,
-}
-
-impl Default for DecodedRewards {
-    fn default() -> Self {
-        Self::empty()
-    }
-}
-
-impl DecodedRewards {
-    fn empty() -> Self {
-        Self {
-            rewards: KeyedRewardsAndNumPartitions {
-                keyed_rewards: Vec::new(),
-                num_partitions: None,
-            },
-            commission_rate_in_basis_points: false,
-        }
-    }
-
-    /// Copies the rewards into the form conveyed to reward [`Handler`] callbacks.
-    fn to_handler_rewards(&self) -> Vec<(Address, StakeRewardInfo)> {
-        self.rewards
-            .keyed_rewards
-            .iter()
-            .map(|(address, reward)| {
-                (
-                    *address,
-                    StakeRewardInfo {
-                        reward_type: reward.reward_type,
-                        lamports: reward.lamports,
-                        post_balance: reward.post_balance,
-                        commission_bps: reward.commission_bps,
-                    },
-                )
-            })
-            .collect()
-    }
-}
-
-fn decode_rewards_from_frame(
-    slot: u64,
-    reassembled_rewards: Vec<u8>,
-) -> Result<DecodedRewards, SharedError> {
-    if reassembled_rewards.is_empty() {
-        // Early epochs sometimes omit rewards payloads entirely.
-        return Ok(DecodedRewards::empty());
-    }
-
-    match utils::decompress_zstd(reassembled_rewards.as_slice()) {
-        Ok(decompressed) => decode_rewards_from_bytes(slot, decompressed.as_slice()).map_err(
-            |err| {
-                Box::new(std::io::Error::other(format!(
-                    "decode rewards (slot {slot}): {err}"
-                ))) as SharedError
-            },
-        ),
-        Err(decomp_err) => decode_rewards_from_bytes(slot, reassembled_rewards.as_slice()).map_err(
-            |err| {
-                Box::new(std::io::Error::other(format!(
-                    "rewards not zstd-compressed for slot {slot}; raw decode failed (raw_err={err}, decompress_err={decomp_err})"
-                ))) as SharedError
-            },
-        ),
-    }
-}
-
-fn decode_rewards_from_bytes(slot: u64, bytes: &[u8]) -> Result<DecodedRewards, SharedError> {
-    let epoch = slot_to_epoch(slot);
-    let proto_attempt: Result<solana_storage_proto::convert::generated::Rewards, _> =
-        prost::Message::decode(bytes);
-    match proto_attempt {
-        Ok(proto) => {
-            let rewards = convert_proto_rewards(&proto).map_err(|err| {
-                Box::new(std::io::Error::other(format!(
-                    "convert rewards proto failed (epoch {epoch}): {err}"
-                ))) as SharedError
-            })?;
-            Ok(DecodedRewards {
-                rewards,
-                commission_rate_in_basis_points: proto_commission_in_basis_points(&proto),
-            })
-        }
-        Err(proto_err) => {
-            let stored: solana_storage_proto::StoredExtendedRewards =
-                bincode::deserialize(bytes).map_err(|bin_err| {
-                    Box::new(std::io::Error::other(format!(
-                        "protobuf decode rewards failed (epoch {epoch}); bincode failed too: {bin_err}; protobuf error: {proto_err}"
-                    ))) as SharedError
-                })?;
-            let proto: solana_storage_proto::convert::generated::Rewards = stored.into();
-            let rewards = convert_proto_rewards(&proto).map_err(|err| {
-                Box::new(std::io::Error::other(format!(
-                    "convert rewards bincode fallback failed (epoch {epoch}); protobuf error: {proto_err}; conversion error: {err}"
-                ))) as SharedError
-            })?;
-            Ok(DecodedRewards {
-                rewards,
-                commission_rate_in_basis_points: proto_commission_in_basis_points(&proto),
-            })
-        }
-    }
-}
-
-/// Returns `true` when the stored rewards carry a basis-point commission (SIMD-0291), i.e. the
-/// block was produced after the `commission_rate_in_basis_points` feature activated.
-fn proto_commission_in_basis_points(
-    proto: &solana_storage_proto::convert::generated::Rewards,
-) -> bool {
-    proto
-        .rewards
-        .iter()
-        .any(|reward| !reward.commission_bps.is_empty())
-}
-
 fn decode_transaction_status_meta(
     slot: u64,
     metadata_bytes: &[u8],
@@ -1209,110 +1085,6 @@ mod metadata_decode_tests {
     }
 }
 
-#[cfg(test)]
-mod rewards_decode_tests {
-    use super::decode_rewards_from_bytes;
-    use solana_sdk_ids::vote::id as vote_program_id;
-    use solana_storage_proto::StoredExtendedRewards;
-    use solana_transaction_status::{Reward, RewardType};
-
-    #[test]
-    fn decodes_protobuf_rewards() {
-        let pubkey = vote_program_id().to_string();
-        let proto = solana_storage_proto::convert::generated::Rewards {
-            rewards: vec![solana_storage_proto::convert::generated::Reward {
-                pubkey,
-                lamports: 5,
-                post_balance: 10,
-                reward_type: solana_storage_proto::convert::generated::RewardType::Fee as i32,
-                commission: "1".to_string(),
-                commission_bps: String::new(),
-            }],
-            num_partitions: Some(solana_storage_proto::convert::generated::NumPartitions {
-                num_partitions: 2,
-            }),
-        };
-        let bytes = prost::Message::encode_to_vec(&proto);
-        let decoded = decode_rewards_from_bytes(0, &bytes).expect("decode proto rewards");
-        assert_eq!(decoded.rewards.keyed_rewards.len(), 1);
-        assert_eq!(decoded.rewards.num_partitions, Some(2));
-    }
-
-    #[test]
-    fn decodes_protobuf_vat_debit_rewards() {
-        // Alpenglow's validator admission ticket burn: negative lamports.
-        let pubkey = vote_program_id().to_string();
-        let proto = solana_storage_proto::convert::generated::Rewards {
-            rewards: vec![solana_storage_proto::convert::generated::Reward {
-                pubkey,
-                lamports: -800_000_000,
-                post_balance: 4_200_000_000,
-                // VATDebit is 6 on the protobuf wire, independent of the runtime enum.
-                reward_type: 6,
-                commission: String::new(),
-                commission_bps: String::new(),
-            }],
-            num_partitions: Some(solana_storage_proto::convert::generated::NumPartitions {
-                num_partitions: 2,
-            }),
-        };
-        let bytes = prost::Message::encode_to_vec(&proto);
-        let decoded = decode_rewards_from_bytes(0, &bytes).expect("decode proto rewards");
-        assert_eq!(decoded.rewards.keyed_rewards.len(), 1);
-        assert_eq!(decoded.rewards.num_partitions, Some(2));
-        let (address, reward) = &decoded.rewards.keyed_rewards[0];
-        assert_eq!(*address, vote_program_id());
-        assert_eq!(reward.reward_type, RewardType::VATDebit);
-        assert_eq!(reward.lamports, -800_000_000);
-        assert_eq!(reward.post_balance, 4_200_000_000);
-        assert_eq!(reward.commission_bps, None);
-        assert!(!decoded.commission_rate_in_basis_points);
-
-        let handler_rewards = decoded.to_handler_rewards();
-        let (address, reward) = &handler_rewards[0];
-        assert_eq!(*address, vote_program_id());
-        assert_eq!(reward.reward_type, RewardType::VATDebit);
-        assert_eq!(reward.lamports, -800_000_000);
-        assert_eq!(reward.post_balance, 4_200_000_000);
-    }
-
-    #[test]
-    fn rejects_unknown_protobuf_reward_types() {
-        for reward_type in [0, 7, i32::MAX] {
-            let proto = solana_storage_proto::convert::generated::Rewards {
-                rewards: vec![solana_storage_proto::convert::generated::Reward {
-                    pubkey: vote_program_id().to_string(),
-                    reward_type,
-                    ..Default::default()
-                }],
-                num_partitions: None,
-            };
-            let bytes = prost::Message::encode_to_vec(&proto);
-            let error = decode_rewards_from_bytes(0, &bytes)
-                .expect_err("unknown reward types must not silently decode");
-            assert!(error.to_string().contains("unsupported reward type"));
-        }
-    }
-
-    #[test]
-    fn decodes_bincode_rewards() {
-        let pubkey = vote_program_id().to_string();
-        let reward = Reward {
-            pubkey,
-            lamports: 7,
-            post_balance: 9,
-            reward_type: Some(RewardType::Rent),
-            commission: Some(3),
-            commission_bps: None,
-        };
-        let stored_rewards: StoredExtendedRewards = vec![reward.into()];
-        let bytes = bincode::serialize(&stored_rewards).expect("bincode serialize");
-        let decoded = decode_rewards_from_bytes(0, &bytes).expect("decode bincode rewards");
-        assert_eq!(decoded.rewards.keyed_rewards.len(), 1);
-        assert_eq!(decoded.rewards.num_partitions, None);
-    }
-}
-
 /// Firehose transaction payload passed to [`Handler`] callbacks.
 #[derive(Debug, Clone)]
 pub struct TransactionData {
@@ -1351,17 +1123,24 @@ pub struct EntryData {
     pub hash: Hash,
 }
 
+/// Block rewards are not decoded. `keyed_rewards` is always empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlockRewards {
+    /// Always empty.
+    pub keyed_rewards: Vec<(Address, ())>,
+    /// Always `None`.
+    pub num_partitions: Option<u64>,
+}
+
 /// Reward data conveyed to reward [`Handler`] callbacks.
+///
+/// Block rewards are not decoded, so [`RewardsData::rewards`] is always empty.
 #[derive(Debug, Clone)]
 pub struct RewardsData {
     /// Slot the rewards correspond to.
     pub slot: u64,
-    /// Reward recipients and their associated reward information.
-    ///
-    /// Agave 4.x no longer exports `solana_runtime`'s `RewardInfo`, so rewards are conveyed as
-    /// [`solana_accounts_db::stake_rewards::StakeRewardInfo`], which has the same fields and
-    /// converts into the runtime type.
-    pub rewards: Vec<(Address, StakeRewardInfo)>,
+    /// Always empty.
+    pub rewards: Vec<(Address, ())>,
 }
 
 /// Block-level data streamed to block handlers.
@@ -1378,12 +1157,9 @@ pub enum BlockData {
         slot: u64,
         /// Current block hash.
         blockhash: Hash,
-        /// Rewards keyed by account and partition information.
-        rewards: KeyedRewardsAndNumPartitions,
-        /// Whether the stored rewards contain a basis-point commission (SIMD-0291).
-        /// Commission values are normalized to basis points regardless of this flag.
-        /// False when no stored reward contains a basis-point commission, including
-        /// blocks without rewards.
+        /// Always empty. Block rewards are not decoded.
+        rewards: BlockRewards,
+        /// Always false. Block rewards are not decoded.
         commission_rate_in_basis_points: bool,
         /// Optional Unix timestamp for the block.
         block_time: Option<i64>,
@@ -2162,7 +1938,6 @@ where
                         let mut entry_index: usize = 0;
                         let mut this_block_executed_transaction_count: u64 = 0;
                         let mut this_block_entry_count: u64 = 0;
-                        let mut this_block_rewards = DecodedRewards::empty();
 
                         for node_with_cid in &nodes.0 {
                             item_index += 1;
@@ -2419,16 +2194,11 @@ where
                                             slot,
                                             last_counted_slot,
                                         );
-                                        this_block_rewards = DecodedRewards::empty();
                                         continue;
                                     }
 
                                     if block_enabled {
                                         if let Some(on_block_cb) = on_block.as_ref() {
-                                            let DecodedRewards {
-                                                rewards,
-                                                commission_rate_in_basis_points,
-                                            } = std::mem::take(&mut this_block_rewards);
                                             if slot > last_emitted_slot {
                                                 on_block_cb(
                                                     thread_index,
@@ -2437,8 +2207,8 @@ where
                                                         parent_blockhash: previous_blockhash,
                                                         slot: block.slot,
                                                         blockhash: latest_entry_blockhash,
-                                                        rewards,
-                                                        commission_rate_in_basis_points,
+                                                        rewards: BlockRewards::default(),
+                                                        commission_rate_in_basis_points: false,
                                                         block_time: Some(block.meta.blocktime as i64),
                                                         block_height: block.meta.block_height,
                                                         executed_transaction_count:
@@ -2464,8 +2234,6 @@ where
                                                 last_emitted_slot = slot;
                                             }
                                         }
-                                    } else {
-                                        this_block_rewards = DecodedRewards::empty();
                                     }
                                     previous_blockhash = latest_entry_blockhash;
 
@@ -2516,73 +2284,24 @@ where
                                 }
                                 Subset(_subset) => (),
                                 Epoch(_epoch) => (),
-                                Rewards(rewards) => {
-                                    if reward_enabled || block_enabled {
-                                        let reassembled = nodes
-                                            .reassemble_dataframes(&rewards.data)
-                                            .map_err(|err| {
-                                                (
-                                                    FirehoseError::NodeDecodingError(item_index, err),
-                                                    current_slot.unwrap_or(slot_range.start),
-                                                )
-                                            })?;
-                                        if reassembled.is_empty() {
-                                            this_block_rewards = DecodedRewards::empty();
-                                            if reward_enabled
-                                                && let Some(on_reward_cb) = on_reward.as_ref()
-                                            {
-                                                on_reward_cb(
-                                                    thread_index,
-                                                    RewardsData {
-                                                        slot: block.slot,
-                                                        rewards: Vec::new(),
-                                                    },
-                                                )
-                                                .await
-                                                .map_err(|e| {
-                                                    (
-                                                        FirehoseError::RewardHandlerError(e),
-                                                        error_slot,
-                                                    )
-                                                })?;
-                                            }
-                                            continue;
-                                        }
-
-                                        let decoded_rewards =
-                                            decode_rewards_from_frame(block.slot, reassembled)
-                                                .map_err(|err| {
-                                                    (
-                                                        FirehoseError::NodeDecodingError(
-                                                            item_index,
-                                                            err,
-                                                        ),
-                                                        error_slot,
-                                                    )
-                                                })?;
-                                        if reward_enabled
-                                            && let Some(on_reward_cb) = on_reward.as_ref()
-                                        {
-                                            on_reward_cb(
-                                                thread_index,
-                                                RewardsData {
-                                                    slot: block.slot,
-                                                    rewards: decoded_rewards.to_handler_rewards(),
-                                                },
+                                Rewards(_rewards) => {
+                                    if reward_enabled
+                                        && let Some(on_reward_cb) = on_reward.as_ref()
+                                    {
+                                        on_reward_cb(
+                                            thread_index,
+                                            RewardsData {
+                                                slot: block.slot,
+                                                rewards: Vec::new(),
+                                            },
+                                        )
+                                        .await
+                                        .map_err(|e| {
+                                            (
+                                                FirehoseError::RewardHandlerError(e),
+                                                error_slot,
                                             )
-                                            .await
-                                            .map_err(|e| {
-                                                (
-                                                    FirehoseError::RewardHandlerError(e),
-                                                    error_slot,
-                                                )
-                                            })?;
-                                        }
-                                        this_block_rewards = decoded_rewards;
-                                        if let Some(ref mut stats) = thread_stats {
-                                            stats.rewards_processed +=
-                                                this_block_rewards.rewards.keyed_rewards.len() as u64;
-                                        }
+                                        })?;
                                     }
                                 }
                                 DataFrame(_data_frame) => (),
@@ -3312,7 +3031,6 @@ async fn firehose_geyser_thread(
                     let mut entry_index: usize = 0;
                     let mut this_block_executed_transaction_count: u64 = 0;
                     let mut this_block_entry_count: u64 = 0;
-                    let mut this_block_rewards = DecodedRewards::empty();
 
                     if slot <= last_counted_slot {
                         log::debug!(
@@ -3442,22 +3160,23 @@ async fn firehose_geyser_thread(
                                     last_counted_slot = block.slot;
                                     return Ok(());
                                 }
-                                let decoded_rewards = std::mem::take(&mut this_block_rewards);
-                                let commission_rate_in_basis_points =
-                                    decoded_rewards.commission_rate_in_basis_points;
                                 let block_meta_notifier = block_meta_notifier_maybe.as_ref().unwrap();
+                                let empty_rewards = KeyedRewardsAndNumPartitions {
+                                    keyed_rewards: vec![],
+                                    num_partitions: None,
+                                };
                                 block_meta_notifier.notify_block_metadata(
                                     block.meta.parent_slot,
                                     todo_previous_blockhash.to_string().as_str(),
                                     block.slot,
                                     block.slot,
                                     todo_latest_entry_blockhash.to_string().as_str(),
-                                    &decoded_rewards.rewards,
+                                    &empty_rewards,
                                     Some(block.meta.blocktime as i64),
                                     block.meta.block_height,
                                     this_block_executed_transaction_count,
                                     this_block_entry_count,
-                                    commission_rate_in_basis_points,
+                                    false,
                                 );
                                 todo_previous_blockhash = todo_latest_entry_blockhash;
                                 last_counted_slot = block.slot;
@@ -3465,17 +3184,7 @@ async fn firehose_geyser_thread(
                             }
                             Subset(_subset) => (),
                             Epoch(_epoch) => (),
-                            Rewards(rewards) => {
-                                let reassembled = nodes.reassemble_dataframes(&rewards.data)?;
-                                if !reassembled.is_empty() {
-                                    this_block_rewards = decode_rewards_from_frame(
-                                        block.slot,
-                                        reassembled,
-                                    )?;
-                                } else {
-                                    this_block_rewards = DecodedRewards::empty();
-                                }
-                            }
+                            Rewards(_rewards) => (),
                             DataFrame(_data_frame) => (),
                         }
                         Ok(())
@@ -3602,54 +3311,6 @@ fn is_simple_vote_transaction(versioned_tx: &VersionedTransaction) -> bool {
         .get(program_index)
         .map(|program_id| program_id == &vote_program_id())
         .unwrap_or(false)
-}
-
-#[inline(always)]
-fn convert_proto_rewards(
-    proto_rewards: &solana_storage_proto::convert::generated::Rewards,
-) -> Result<KeyedRewardsAndNumPartitions, SharedError> {
-    let mut keyed_rewards = Vec::with_capacity(proto_rewards.rewards.len());
-    for proto_reward in proto_rewards.rewards.iter() {
-        let reward = StakeRewardInfo {
-            reward_type: match proto_reward.reward_type - 1 {
-                0 => RewardType::Fee,
-                1 => RewardType::Rent,
-                2 => RewardType::Staking,
-                3 => RewardType::Voting,
-                4 => RewardType::DeactivatedStake,
-                5 => RewardType::VATDebit,
-                typ => {
-                    return Err(Box::new(std::io::Error::other(format!(
-                        "unsupported reward type {}",
-                        typ
-                    ))));
-                }
-            },
-            lamports: proto_reward.lamports,
-            post_balance: proto_reward.post_balance,
-            // Blocks recorded before SIMD-0291 only carry a whole-percent commission; scale it
-            // so the runtime's basis-point field is populated either way.
-            commission_bps: proto_reward.commission_bps.parse::<u16>().ok().or_else(|| {
-                proto_reward
-                    .commission
-                    .parse::<u8>()
-                    .ok()
-                    .map(|percent| u16::from(percent) * 100)
-            }),
-        };
-        let pubkey = proto_reward
-            .pubkey
-            .parse::<Address>()
-            .map_err(|err| Box::new(err) as SharedError)?;
-        keyed_rewards.push((pubkey, reward.into()));
-    }
-    Ok(KeyedRewardsAndNumPartitions {
-        keyed_rewards,
-        num_partitions: proto_rewards
-            .num_partitions
-            .as_ref()
-            .map(|p| p.num_partitions),
-    })
 }
 
 #[inline]

@@ -40,8 +40,8 @@ following re-exports:
 
 ## Limitations
 
-While Jetstreamer is able to play back all blocks, transactions, epochs, and rewards in the
-history of Solana mainnet, it is limited by what is in Old Faithful. Old Faithful does not
+While Jetstreamer plays back blocks, transactions, and epochs from Old Faithful, block
+reward records are left empty. It is limited by what is in Old Faithful. Old Faithful does not
 contain account updates, so Jetstreamer at the moment also does not have them. Transaction logs
 are available in `transaction_status_meta.log_messages` for all epochs.
 

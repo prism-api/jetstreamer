@@ -61,7 +61,6 @@ solana-keccak-hasher = "3"
 solana-logger = "3"
 solana-signature = { version = "3", default-features = false }
 # Keep Agave's internal APIs on one tested release.
-solana-accounts-db = { version = "=4.4.0", features = ["agave-unstable-api"] }
 solana-entry = { version = "=4.4.0", features = ["agave-unstable-api"] }
 solana-ledger = { version = "=4.4.0", features = ["agave-unstable-api"] }
 solana-geyser-plugin-manager = { version = "=4.4.0", features = ["agave-unstable-api"] }
@@ -72,7 +71,6 @@ solana-message = { version = "5", features = ["wincode"] }
 solana-transaction = { version = "5", features = ["wincode"] }
 solana-transaction-status = { version = "=4.4.0", features = ["agave-unstable-api"] }
 solana-sdk-ids = "3"
-solana-reward-info = "7"
 solana-sysvar = "5"
 sha2 = "0.11"
 zstd = { version = "0", default-features = false }

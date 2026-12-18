@@ -92,7 +92,7 @@ fn reward_payload(slot: u64) -> Option<Vec<u8>> {
     })
 }
 
-fn assert_reward_commission_format(block: &BlockData) {
+fn assert_rewards_left_empty(block: &BlockData) {
     let BlockData::Block {
         slot,
         rewards,
@@ -102,29 +102,16 @@ fn assert_reward_commission_format(block: &BlockData) {
     else {
         return;
     };
-    // Equal normalized values must still retain distinct ledger formats. Repeating
-    // the cases across consecutive slots also detects stale flags after a reset.
-    let (expected_commission, expected_format) = match slot % 6 {
-        0 | 3 => (Some(700), false),
-        1 | 4 => (Some(700), true),
-        2 => (Some(745), true),
-        _ => (None, false),
-    };
-    assert_eq!(
-        *commission_rate_in_basis_points, expected_format,
-        "slot {slot}"
+    // The fixture still carries protobuf and bincode reward frames. Block rewards are
+    // left empty rather than decoded.
+    assert!(
+        rewards.keyed_rewards.is_empty(),
+        "slot {slot} should not decode reward frames"
     );
-    assert_eq!(
-        rewards
-            .keyed_rewards
-            .iter()
-            .map(|(_, reward)| reward.commission_bps)
-            .collect::<Vec<_>>(),
-        expected_commission
-            .map(Some)
-            .into_iter()
-            .collect::<Vec<_>>(),
-        "slot {slot}",
+    assert_eq!(rewards.num_partitions, None, "slot {slot}");
+    assert!(
+        !*commission_rate_in_basis_points,
+        "slot {slot} should not report a reward commission format"
     );
 }
 
@@ -353,7 +340,7 @@ async fn assert_callbacks_after_recycle() {
                 let block_slots = block_slots.clone();
                 let first_stolen_slot = first_stolen_slot.clone();
                 async move {
-                    assert_reward_commission_format(&block);
+                    assert_rewards_left_empty(&block);
                     assert_alpenglow_meta(&block);
                     if thread_id == 0 {
                         if !victim_paused.swap(true, Ordering::SeqCst) {
