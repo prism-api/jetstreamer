@@ -2042,6 +2042,7 @@ where
                                             thread_index,
                                             TransactionData {
                                                 slot: block.slot,
+                                                // CAR slot meta uses 0 when block time is absent.
                                                 block_time: (block.meta.blocktime != 0)
                                                     .then_some(block.meta.blocktime as i64),
                                                 transaction_slot_index: tx.index.unwrap() as usize,
@@ -2207,6 +2208,7 @@ where
                                                         parent_blockhash: previous_blockhash,
                                                         slot: block.slot,
                                                         blockhash: latest_entry_blockhash,
+                                                        // Prism leaves block rewards empty.
                                                         rewards: BlockRewards::default(),
                                                         commission_rate_in_basis_points: false,
                                                         block_time: Some(block.meta.blocktime as i64),
@@ -2292,6 +2294,7 @@ where
                                             thread_index,
                                             RewardsData {
                                                 slot: block.slot,
+                                                // Reward frames are not decoded.
                                                 rewards: Vec::new(),
                                             },
                                         )
@@ -3161,6 +3164,7 @@ async fn firehose_geyser_thread(
                                     return Ok(());
                                 }
                                 let block_meta_notifier = block_meta_notifier_maybe.as_ref().unwrap();
+                                // Geyser block metadata is notified with empty rewards.
                                 let empty_rewards = KeyedRewardsAndNumPartitions {
                                     keyed_rewards: vec![],
                                     num_partitions: None,
@@ -3176,7 +3180,7 @@ async fn firehose_geyser_thread(
                                     block.meta.block_height,
                                     this_block_executed_transaction_count,
                                     this_block_entry_count,
-                                    false,
+                                    false, // commission format unused while rewards stay empty
                                 );
                                 todo_previous_blockhash = todo_latest_entry_blockhash;
                                 last_counted_slot = block.slot;
@@ -3184,7 +3188,7 @@ async fn firehose_geyser_thread(
                             }
                             Subset(_subset) => (),
                             Epoch(_epoch) => (),
-                            Rewards(_rewards) => (),
+                            Rewards(_rewards) => (), // reward frames ignored; block rewards stay empty
                             DataFrame(_data_frame) => (),
                         }
                         Ok(())
